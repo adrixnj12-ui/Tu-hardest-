@@ -216,6 +216,36 @@ static void text(CCNode* parent, std::string const& value, float x, float y, flo
     parent->addChild(label);
 }
 
+// Todos los botones del mod comparten tamano y estilo
+static ButtonSprite* makeButton(char const* title) {
+    auto sprite = ButtonSprite::create(title, 120, true, "bigFont.fnt", "GJ_button_04.png", 30.f, 0.6f);
+    sprite->setScale(0.65f);
+    return sprite;
+}
+
+// La cara de dificultad original del juego
+static CCNode* difficultyFace(GJGameLevel* level) {
+    int stars = level->m_stars.value();
+    int face = 0;
+    if (stars >= 10) {
+        switch (level->m_demonDifficulty) {
+            case 3: face = 7; break;
+            case 4: face = 8; break;
+            case 5: face = 9; break;
+            case 6: face = 10; break;
+            default: face = 6; break;
+        }
+    }
+    else if (stars == 1) face = -1;
+    else if (stars <= 3) face = stars - 1;
+    else face = stars / 2 + 1;
+
+    auto sprite = GJDifficultySprite::create(face, GJDifficultyName::Short);
+    int state = level->m_isEpic > 0 ? level->m_isEpic + 1 : (level->m_featured > 0 ? 1 : 0);
+    sprite->updateFeatureState(static_cast<GJFeatureState>(state));
+    return sprite;
+}
+
 class HardestPopup : public Popup {
 protected:
     CCNode* m_content = nullptr;
@@ -224,9 +254,7 @@ protected:
     CCMenuItemSpriteExtra* m_change = nullptr;
 
     CCMenuItemSpriteExtra* addButton(CCMenu* menu, char const* title, SEL_MenuHandler handler, float x, float y) {
-        auto sprite = ButtonSprite::create(title);
-        sprite->setScale(0.55f);
-        auto button = CCMenuItemSpriteExtra::create(sprite, this, handler);
+        auto button = CCMenuItemSpriteExtra::create(makeButton(title), this, handler);
         button->setPosition({x, y});
         menu->addChild(button);
         return button;
@@ -267,6 +295,12 @@ protected:
 
         box(m_content, 100.f, 176.f, 308.f, 58.f, CARD);
         text(m_content, fmt::format("META {} DE 3", slot() + 1), 110.f, 222.f, 0.25f, GRAY);
+        if (level) {
+            auto face = difficultyFace(level);
+            face->setScale(0.65f);
+            face->setPosition({375.f, 208.f});
+            m_content->addChild(face);
+        }
         text(m_content, level ? std::string(level->m_levelName) : "Sin meta", 110.f, 203.f, 0.65f, WHITE, 190.f);
         text(m_content, level ? difficulty(score(level)) : "Toca Otro reto", 110.f, 185.f, 0.3f, RED);
 
@@ -385,7 +419,17 @@ protected:
     }
 
     void onOptions(CCObject*) {
-        openSettingsPopup(Mod::get());
+        createQuickPopup("Boton H", "Tamano, opacidad, letra y bloqueo estan en los ajustes.",
+            "Centrar", "Ajustes", [](auto, bool settings) {
+                if (settings) {
+                    openSettingsPopup(Mod::get());
+                    return;
+                }
+                auto win = CCDirector::get()->getWinSize();
+                Mod::get()->setSavedValue<double>("button-x", 40.0);
+                Mod::get()->setSavedValue<double>("button-y", win.height / 2);
+                Mod::get()->setSavedValue<int>("button-reset", 1);
+            });
     }
 
     void onGo(CCObject*) {
@@ -421,22 +465,29 @@ public:
 class FloatingButton : public CCLayer {
 protected:
     CCNode* m_icon = nullptr;
+    CCDrawNode* m_circle = nullptr;
+    CCLabelBMFont* m_letter = nullptr;
     CCPoint m_start;
     CCPoint m_offset;
     bool m_moved = false;
+    bool m_pressed = false;
+    float m_size = 1.f;
+    int m_opacity = -1;
 
     bool init() override {
         if (!CCLayer::init()) return false;
 
-        auto win = CCDirector::get()->getWinSize();
-        m_icon = CircleButtonSprite::create(
-            CCLabelBMFont::create("H", "bigFont.fnt"), CircleBaseColor::Green, CircleBaseSize::Medium
-        );
-        m_icon->setPosition({
-            static_cast<float>(Mod::get()->getSavedValue<double>("button-x", 40.0)),
-            static_cast<float>(Mod::get()->getSavedValue<double>("button-y", win.height / 2))
-        });
+        m_icon = CCNode::create();
+        m_circle = CCDrawNode::create();
+        m_circle->setBlendFunc({GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA});
+        m_icon->addChild(m_circle);
+        m_letter = CCLabelBMFont::create("H", "bigFont.fnt");
+        m_letter->setScale(0.7f);
+        m_icon->addChild(m_letter, 1);
         this->addChild(m_icon);
+        this->loadPosition();
+        this->refresh();
+        this->scheduleUpdate();
 
         this->setTouchMode(kCCTouchesOneByOne);
         this->setTouchPriority(-200);
@@ -444,30 +495,66 @@ protected:
         return true;
     }
 
+    void loadPosition() {
+        auto win = CCDirector::get()->getWinSize();
+        m_icon->setPosition({
+            static_cast<float>(Mod::get()->getSavedValue<double>("button-x", 40.0)),
+            static_cast<float>(Mod::get()->getSavedValue<double>("button-y", win.height / 2))
+        });
+    }
+
+    // Aplica al momento los cambios de los ajustes
+    void refresh() {
+        m_size = static_cast<float>(Mod::get()->getSettingValue<double>("button-size"));
+        m_icon->setScale(m_pressed ? m_size * 0.9f : m_size);
+
+        auto letter = Mod::get()->getSettingValue<std::string>("button-letter");
+        m_letter->setString(letter.substr(0, 2).c_str());
+
+        int opacity = static_cast<int>(Mod::get()->getSettingValue<int64_t>("button-opacity"));
+        if (opacity == m_opacity) return;
+        m_opacity = opacity;
+        float alpha = opacity / 100.f;
+        m_circle->clear();
+        m_circle->drawDot({0.f, 0.f}, 22.f, {0.8f, 0.8f, 0.8f, alpha});
+        m_circle->drawDot({0.f, 0.f}, 19.5f, {0.32f, 0.33f, 0.36f, alpha});
+        m_letter->setOpacity(static_cast<GLubyte>(255 * alpha));
+    }
+
+    void update(float) override {
+        this->refresh();
+        if (Mod::get()->getSavedValue<int>("button-reset", 0)) {
+            Mod::get()->setSavedValue<int>("button-reset", 0);
+            this->loadPosition();
+        }
+    }
+
     bool ccTouchBegan(CCTouch* touch, CCEvent*) override {
         auto point = touch->getLocation();
-        if (ccpDistance(point, m_icon->getPosition()) > 25.f) return false;
+        if (ccpDistance(point, m_icon->getPosition()) > 24.f * m_size) return false;
         m_start = point;
         m_offset = m_icon->getPosition() - point;
         m_moved = false;
-        m_icon->setScale(0.9f);
+        m_pressed = true;
         return true;
     }
 
     void ccTouchMoved(CCTouch* touch, CCEvent*) override {
+        if (Mod::get()->getSettingValue<bool>("button-lock")) return;
         auto point = touch->getLocation();
         if (ccpDistance(point, m_start) > 8.f) m_moved = true;
         if (!m_moved) return;
         auto win = CCDirector::get()->getWinSize();
         auto target = point + m_offset;
+        float margin = 22.f * m_size;
         m_icon->setPosition({
-            std::clamp(target.x, 25.f, win.width - 25.f),
-            std::clamp(target.y, 25.f, win.height - 25.f)
+            std::clamp(target.x, margin, win.width - margin),
+            std::clamp(target.y, margin, win.height - margin)
         });
     }
 
     void ccTouchEnded(CCTouch*, CCEvent*) override {
-        m_icon->setScale(1.f);
+        m_pressed = false;
         if (!m_moved) {
             HardestPopup::create()->show();
             return;
@@ -477,7 +564,7 @@ protected:
     }
 
     void ccTouchCancelled(CCTouch*, CCEvent*) override {
-        m_icon->setScale(1.f);
+        m_pressed = false;
     }
 
 public:
@@ -507,10 +594,8 @@ class $modify(HardestInfo, LevelInfoLayer) {
         auto win = CCDirector::get()->getWinSize();
         auto menu = CCMenu::create();
         menu->setPosition({0.f, 0.f});
-        auto sprite = ButtonSprite::create("Meta");
-        sprite->setScale(0.6f);
-        auto button = CCMenuItemSpriteExtra::create(sprite, this, menu_selector(HardestInfo::onGoal));
-        button->setPosition({win.width - 40.f, win.height / 2 + 70.f});
+        auto button = CCMenuItemSpriteExtra::create(makeButton("Meta"), this, menu_selector(HardestInfo::onGoal));
+        button->setPosition({win.width - 48.f, win.height / 2 + 70.f});
         menu->addChild(button);
         this->addChild(menu, 10);
         return true;

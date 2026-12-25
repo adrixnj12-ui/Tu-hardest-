@@ -5,7 +5,7 @@
   },
   "id": "adrixnj12-ui.mi-hardest",
   "name": "Mi Hardest",
-  "version": "v1.4.0",
+  "version": "v1.5.0",
   "developer": "adrixnj12-ui",
   "description": "Elige tu siguiente hardest y sigue tu progreso.",
   "settings": {
@@ -13,6 +13,36 @@
       "type": "bool",
       "name": "Contador en pantalla",
       "default": true
+    },
+    "button-size": {
+      "type": "float",
+      "name": "Tamano del boton",
+      "default": 1.0,
+      "min": 0.5,
+      "max": 1.8,
+      "control": {
+        "slider": true
+      }
+    },
+    "button-opacity": {
+      "type": "int",
+      "name": "Opacidad del boton (%)",
+      "default": 100,
+      "min": 20,
+      "max": 100,
+      "control": {
+        "slider": true
+      }
+    },
+    "button-letter": {
+      "type": "string",
+      "name": "Texto del boton",
+      "default": "H"
+    },
+    "button-lock": {
+      "type": "bool",
+      "name": "Bloquear posicion",
+      "default": false
     }
   }
 }

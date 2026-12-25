@@ -1,0 +1,9 @@
+{
+  "geode": "6.0.0",
+  "gd": { "android": "2.2091" },
+  "id": "adrixnj12-ui.mi-hardest",
+  "name": "Mi Hardest",
+  "version": "v1.0.0",
+  "developer": "adrixnj12-ui",
+  "description": "Elige tu siguiente hardest y sigue tu progreso."
+}

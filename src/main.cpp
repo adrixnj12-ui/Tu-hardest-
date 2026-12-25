@@ -5,7 +5,9 @@
 #include <Geode/ui/Notification.hpp>
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/GeodeUI.hpp>
+#include <Geode/ui/BasedButtonSprite.hpp>
 #include <ctime>
+#include <matjson/std.hpp>
 #include <random>
 
 using namespace geode::prelude;
@@ -62,9 +64,47 @@ static void store(char const* key, int value) {
     Mod::get()->setSavedValue<int>(key, value);
 }
 
+using Numbers = std::vector<int>;
+using Lines = std::vector<std::string>;
+
+static Numbers numbers(char const* key) {
+    return Mod::get()->getSavedValue<Numbers>(key, Numbers{});
+}
+
+// Grafica: pares (dia, record) de los ultimos 14 dias jugados
+static void chartPoint(int best) {
+    auto chart = numbers("chart");
+    int day = static_cast<int>(std::time(nullptr) / 86400);
+    if (chart.size() >= 2 && chart[chart.size() - 2] == day) chart.back() = best;
+    else {
+        chart.push_back(day);
+        chart.push_back(best);
+    }
+    while (chart.size() > 28) chart.erase(chart.begin(), chart.begin() + 2);
+    Mod::get()->setSavedValue<Numbers>("chart", chart);
+}
+
+static std::string duration(int seconds) {
+    return fmt::format("{}h {}m {}s", seconds / 3600, seconds / 60 % 60, seconds % 60);
+}
+
+static void addHistory(GJGameLevel* level) {
+    auto history = Mod::get()->getSavedValue<Lines>("history", Lines{});
+    std::time_t now = std::time(nullptr);
+    std::tm date = *std::localtime(&now);
+    history.push_back(fmt::format(
+        "{}  |  {} int.  |  {:02}/{:02}/{}",
+        std::string(level->m_levelName), Mod::get()->getSavedValue<int>("tries", 0),
+        date.tm_mday, date.tm_mon + 1, date.tm_year + 1900
+    ));
+    if (history.size() > 30) history.erase(history.begin());
+    Mod::get()->setSavedValue<Lines>("history", history);
+}
+
 // Guarda los tres ultimos records de la meta
 static void syncBest(GJGameLevel* level) {
     int best = level->m_normalPercent.value();
+    if (saved("goal-id") == level->m_levelID.value()) chartPoint(best);
     if (best <= saved("recent-c")) return;
     store("recent-a", saved("recent-b"));
     store("recent-b", saved("recent-c"));
@@ -91,6 +131,9 @@ static void setGoal(GJGameLevel* level) {
     Mod::get()->setSavedValue<int>("tries", 0);
     store("recent-a", 0);
     store("recent-b", 0);
+    store("seconds", 0);
+    Mod::get()->setSavedValue<Numbers>("chart", Numbers{});
+    Mod::get()->setSavedValue<Numbers>("zones", Numbers(10, 0));
     store("recent-c", level->m_normalPercent.value());
 }
 
@@ -176,9 +219,12 @@ protected:
         menu->setPosition({0.f, 0.f});
         m_mainLayer->addChild(menu, 5);
 
-        this->addButton(menu, "Jugar", menu_selector(HardestPopup::onPlayTab), 52.f, 190.f);
-        this->addButton(menu, "Stats", menu_selector(HardestPopup::onStats), 52.f, 155.f);
-        this->addButton(menu, "Ajustes", menu_selector(HardestPopup::onOptions), 52.f, 120.f);
+        this->addButton(menu, "Jugar", menu_selector(HardestPopup::onPlayTab), 52.f, 215.f);
+        this->addButton(menu, "Stats", menu_selector(HardestPopup::onStats), 52.f, 180.f);
+        this->addButton(menu, "Grafica", menu_selector(HardestPopup::onChart), 52.f, 145.f);
+        this->addButton(menu, "Zonas", menu_selector(HardestPopup::onZones), 52.f, 110.f);
+        this->addButton(menu, "Historial", menu_selector(HardestPopup::onHistory), 52.f, 75.f);
+        this->addButton(menu, "Ajustes", menu_selector(HardestPopup::onOptions), 52.f, 40.f);
         m_play = this->addButton(menu, "Ir al nivel", menu_selector(HardestPopup::onGo), 195.f, 24.f);
         m_other = this->addButton(menu, "Otro reto", menu_selector(HardestPopup::onOther), 320.f, 24.f);
 
@@ -221,6 +267,64 @@ protected:
         this->showGoal();
     }
 
+    void beginTab() {
+        m_content->removeAllChildren();
+        m_play->setVisible(false);
+        m_other->setVisible(false);
+        box(m_content, 100.f, 44.f, 308.f, 190.f, CARD);
+    }
+
+    // Barras con su valor arriba
+    void bars(Numbers const& values, int top, int highlight) {
+        float step = 288.f / std::max<size_t>(values.size(), 1);
+        for (size_t i = 0; i < values.size(); i++) {
+            float x = 110.f + step * i;
+            float height = std::max(2.f, 120.f * values[i] / std::max(top, 1));
+            box(m_content, x, 80.f, step - 3.f, height, static_cast<int>(i) == highlight ? RED : CYAN);
+            text(m_content, fmt::format("{}", values[i]), x, 88.f + height, 0.22f, WHITE, step - 3.f);
+        }
+    }
+
+    void onChart(CCObject*) {
+        this->beginTab();
+        text(m_content, "RECORD POR DIA (%)", 110.f, 220.f, 0.3f, GRAY);
+        auto chart = numbers("chart");
+        Numbers values;
+        for (size_t i = 1; i < chart.size(); i += 2) values.push_back(chart[i]);
+        if (values.empty()) text(m_content, "Juega tu meta para ver datos", 110.f, 130.f, 0.35f, WHITE);
+        else this->bars(values, 100, -1);
+        text(m_content, "Izquierda: antes. Derecha: ahora.", 110.f, 60.f, 0.22f, GRAY);
+    }
+
+    void onZones(CCObject*) {
+        this->beginTab();
+        text(m_content, "MUERTES POR ZONA", 110.f, 220.f, 0.3f, GRAY);
+        auto zones = numbers("zones");
+        zones.resize(10, 0);
+        auto worst = std::max_element(zones.begin(), zones.end());
+        if (*worst == 0) {
+            text(m_content, "Aun no hay muertes en tu meta", 110.f, 130.f, 0.35f, WHITE);
+            return;
+        }
+        int index = static_cast<int>(worst - zones.begin());
+        this->bars(zones, *worst, index);
+        for (int i = 0; i < 10; i++) {
+            text(m_content, fmt::format("{}", i * 10), 110.f + 28.8f * i, 70.f, 0.2f, GRAY, 25.f);
+        }
+        text(m_content, fmt::format("Practica del {}% al {}%", index * 10, index * 10 + 10), 110.f, 55.f, 0.3f, RED);
+    }
+
+    void onHistory(CCObject*) {
+        this->beginTab();
+        text(m_content, "HARDESTS SUPERADOS", 110.f, 220.f, 0.3f, GRAY);
+        auto history = Mod::get()->getSavedValue<Lines>("history", Lines{});
+        if (history.empty()) text(m_content, "Todavia ninguno", 110.f, 130.f, 0.35f, WHITE);
+        float y = 195.f;
+        for (auto it = history.rbegin(); it != history.rend() && y > 55.f; ++it, y -= 22.f) {
+            text(m_content, *it, 110.f, y, 0.3f, WHITE, 288.f);
+        }
+    }
+
     void onStats(CCObject*) {
         m_content->removeAllChildren();
         m_play->setVisible(false);
@@ -237,7 +341,9 @@ protected:
         text(m_content, "TU HARDEST", 110.f, 210.f, 0.3f, GRAY);
         text(m_content, record ? describe(record) : std::string("Ninguno aun"), 110.f, 185.f, 0.5f, RED);
         text(m_content, "NIVELES SUPERADOS", 110.f, 140.f, 0.3f, GRAY);
-        text(m_content, fmt::format("{}", done), 110.f, 112.f, 0.8f, GREEN);
+        text(m_content, fmt::format("{}", done), 110.f, 115.f, 0.7f, GREEN);
+        text(m_content, "TIEMPO EN LA META", 110.f, 85.f, 0.3f, GRAY);
+        text(m_content, duration(saved("seconds")), 110.f, 62.f, 0.5f, CYAN);
     }
 
     void onOptions(CCObject*) {
@@ -273,24 +379,86 @@ public:
     }
 };
 
-class $modify(HardestMenu, MenuLayer) {
-    bool init() {
-        if (!MenuLayer::init()) return false;
+// Boton circular: se arrastra para moverlo y se toca para abrir el panel
+class FloatingButton : public CCLayer {
+protected:
+    CCNode* m_icon = nullptr;
+    CCPoint m_start;
+    CCPoint m_offset;
+    bool m_moved = false;
+
+    bool init() override {
+        if (!CCLayer::init()) return false;
 
         auto win = CCDirector::get()->getWinSize();
-        auto menu = CCMenu::create();
-        menu->setPosition({0.f, 0.f});
-        auto sprite = ButtonSprite::create("Hardest");
-        sprite->setScale(0.6f);
-        auto button = CCMenuItemSpriteExtra::create(sprite, this, menu_selector(HardestMenu::onHardest));
-        button->setPosition({50.f, win.height / 2});
-        menu->addChild(button);
-        this->addChild(menu, 10);
+        m_icon = CircleButtonSprite::create(
+            CCLabelBMFont::create("H", "bigFont.fnt"), CircleBaseColor::Green, CircleBaseSize::Medium
+        );
+        m_icon->setPosition({
+            static_cast<float>(Mod::get()->getSavedValue<double>("button-x", 40.0)),
+            static_cast<float>(Mod::get()->getSavedValue<double>("button-y", win.height / 2))
+        });
+        this->addChild(m_icon);
+
+        this->setTouchMode(kCCTouchesOneByOne);
+        this->setTouchPriority(-200);
+        this->setTouchEnabled(true);
         return true;
     }
 
-    void onHardest(CCObject*) {
-        HardestPopup::create()->show();
+    bool ccTouchBegan(CCTouch* touch, CCEvent*) override {
+        auto point = touch->getLocation();
+        if (ccpDistance(point, m_icon->getPosition()) > 25.f) return false;
+        m_start = point;
+        m_offset = m_icon->getPosition() - point;
+        m_moved = false;
+        m_icon->setScale(0.9f);
+        return true;
+    }
+
+    void ccTouchMoved(CCTouch* touch, CCEvent*) override {
+        auto point = touch->getLocation();
+        if (ccpDistance(point, m_start) > 8.f) m_moved = true;
+        if (!m_moved) return;
+        auto win = CCDirector::get()->getWinSize();
+        auto target = point + m_offset;
+        m_icon->setPosition({
+            std::clamp(target.x, 25.f, win.width - 25.f),
+            std::clamp(target.y, 25.f, win.height - 25.f)
+        });
+    }
+
+    void ccTouchEnded(CCTouch*, CCEvent*) override {
+        m_icon->setScale(1.f);
+        if (!m_moved) {
+            HardestPopup::create()->show();
+            return;
+        }
+        Mod::get()->setSavedValue<double>("button-x", m_icon->getPositionX());
+        Mod::get()->setSavedValue<double>("button-y", m_icon->getPositionY());
+    }
+
+    void ccTouchCancelled(CCTouch*, CCEvent*) override {
+        m_icon->setScale(1.f);
+    }
+
+public:
+    static FloatingButton* create() {
+        auto button = new FloatingButton();
+        if (button->init()) {
+            button->autorelease();
+            return button;
+        }
+        delete button;
+        return nullptr;
+    }
+};
+
+class $modify(MenuLayer) {
+    bool init() {
+        if (!MenuLayer::init()) return false;
+        this->addChild(FloatingButton::create(), 100);
+        return true;
     }
 };
 
@@ -320,7 +488,41 @@ class $modify(HardestPlay, PlayLayer) {
     struct Fields {
         CCLabelBMFont* label = nullptr;
         bool ready = false;
+        bool died = false;
+        float time = 0.f;
     };
+
+    void flushTime() {
+        int whole = static_cast<int>(m_fields->time);
+        if (whole <= 0) return;
+        store("seconds", saved("seconds") + whole);
+        m_fields->time -= whole;
+    }
+
+    void postUpdate(float dt) {
+        PlayLayer::postUpdate(dt);
+        if (m_fields->ready && this->isGoal()) m_fields->time += dt;
+    }
+
+    void destroyPlayer(PlayerObject* player, GameObject* object) {
+        int percent = m_fields->ready ? this->getCurrentPercentInt() : 0;
+        PlayLayer::destroyPlayer(player, object);
+        if (!m_fields->ready || m_fields->died || object == m_anticheatSpike) return;
+        if (!player || !player->m_isDead || !this->isGoal() || m_isPracticeMode || m_isTestMode) return;
+        m_fields->died = true;
+        auto zones = numbers("zones");
+        zones.resize(10, 0);
+        zones[std::clamp(percent / 10, 0, 9)]++;
+        Mod::get()->setSavedValue<Numbers>("zones", zones);
+    }
+
+    void onQuit() {
+        if (m_fields->ready && this->isGoal()) {
+            this->flushTime();
+            syncBest(m_level);
+        }
+        PlayLayer::onQuit();
+    }
 
     bool isGoal() {
         return m_level && m_level->m_levelID.value() != 0
@@ -358,6 +560,8 @@ class $modify(HardestPlay, PlayLayer) {
 
     void resetLevel() {
         PlayLayer::resetLevel();
+        m_fields->died = false;
+        this->flushTime();
         if (!m_fields->ready || !this->isGoal() || m_isPracticeMode) return;
         syncBest(m_level);
         Mod::get()->setSavedValue<int>("tries", Mod::get()->getSavedValue<int>("tries", 0) + 1);
@@ -369,6 +573,8 @@ class $modify(HardestPlay, PlayLayer) {
         PlayLayer::levelComplete();
         if (won) {
             syncBest(m_level);
+            this->flushTime();
+            addHistory(m_level);
             Mod::get()->setSavedValue<int>("goal-id", 0);
             Notification::create("NUEVO RETO SUPERADO", NotificationIcon::Success, 4.f)->show();
         }

@@ -51,24 +51,38 @@ static GJGameLevel* hardest() {
     return best;
 }
 
+static int slot() {
+    return std::clamp(Mod::get()->getSavedValue<int>("slot", 0), 0, 2);
+}
+
+// Los datos de cada meta se guardan aparte; la meta 1 conserva los que ya tenias
+static std::string key(std::string const& name) {
+    static std::vector<std::string> const perGoal = {
+        "goal-id", "tries", "recent-a", "recent-b", "recent-c",
+        "seconds", "chart", "zones", "target", "target-day"
+    };
+    if (slot() == 0 || std::find(perGoal.begin(), perGoal.end(), name) == perGoal.end()) return name;
+    return fmt::format("m{}-{}", slot(), name);
+}
+
 static GJGameLevel* goal() {
-    int id = Mod::get()->getSavedValue<int>("goal-id", 0);
+    int id = Mod::get()->getSavedValue<int>(key("goal-id"), 0);
     return id ? GameLevelManager::get()->getSavedLevel(id) : nullptr;
 }
 
-static int saved(char const* key) {
-    return Mod::get()->getSavedValue<int>(key, 0);
+static int saved(char const* name) {
+    return Mod::get()->getSavedValue<int>(key(name), 0);
 }
 
-static void store(char const* key, int value) {
-    Mod::get()->setSavedValue<int>(key, value);
+static void store(char const* name, int value) {
+    Mod::get()->setSavedValue<int>(key(name), value);
 }
 
 using Numbers = std::vector<int>;
 using Lines = std::vector<std::string>;
 
-static Numbers numbers(char const* key) {
-    return Mod::get()->getSavedValue<Numbers>(key, Numbers{});
+static Numbers numbers(char const* name) {
+    return Mod::get()->getSavedValue<Numbers>(key(name), Numbers{});
 }
 
 // Grafica: pares (dia, record) de los ultimos 14 dias jugados
@@ -81,7 +95,7 @@ static void chartPoint(int best) {
         chart.push_back(best);
     }
     while (chart.size() > 28) chart.erase(chart.begin(), chart.begin() + 2);
-    Mod::get()->setSavedValue<Numbers>("chart", chart);
+    Mod::get()->setSavedValue<Numbers>(key("chart"), chart);
 }
 
 static std::string duration(int seconds) {
@@ -94,7 +108,7 @@ static void addHistory(GJGameLevel* level) {
     std::tm date = *std::localtime(&now);
     history.push_back(fmt::format(
         "{}  |  {} int.  |  {:02}/{:02}/{}",
-        std::string(level->m_levelName), Mod::get()->getSavedValue<int>("tries", 0),
+        std::string(level->m_levelName), Mod::get()->getSavedValue<int>(key("tries"), 0),
         date.tm_mday, date.tm_mon + 1, date.tm_year + 1900
     ));
     if (history.size() > 30) history.erase(history.begin());
@@ -126,14 +140,23 @@ static void markDay() {
     store("last-day", today());
 }
 
+static int dayTarget(GJGameLevel* level) {
+    if (saved("target-day") != today()) {
+        store("target-day", today());
+        store("target", std::min(100, level->m_normalPercent.value() + 5));
+    }
+    return saved("target");
+}
+
 static void setGoal(GJGameLevel* level) {
-    Mod::get()->setSavedValue<int>("goal-id", level->m_levelID.value());
-    Mod::get()->setSavedValue<int>("tries", 0);
+    store("target-day", 0);
+    Mod::get()->setSavedValue<int>(key("goal-id"), level->m_levelID.value());
+    Mod::get()->setSavedValue<int>(key("tries"), 0);
     store("recent-a", 0);
     store("recent-b", 0);
     store("seconds", 0);
-    Mod::get()->setSavedValue<Numbers>("chart", Numbers{});
-    Mod::get()->setSavedValue<Numbers>("zones", Numbers(10, 0));
+    Mod::get()->setSavedValue<Numbers>(key("chart"), Numbers{});
+    Mod::get()->setSavedValue<Numbers>(key("zones"), Numbers(10, 0));
     store("recent-c", level->m_normalPercent.value());
 }
 
@@ -198,6 +221,7 @@ protected:
     CCNode* m_content = nullptr;
     CCMenuItemSpriteExtra* m_play = nullptr;
     CCMenuItemSpriteExtra* m_other = nullptr;
+    CCMenuItemSpriteExtra* m_change = nullptr;
 
     CCMenuItemSpriteExtra* addButton(CCMenu* menu, char const* title, SEL_MenuHandler handler, float x, float y) {
         auto sprite = ButtonSprite::create(title);
@@ -225,8 +249,9 @@ protected:
         this->addButton(menu, "Zonas", menu_selector(HardestPopup::onZones), 52.f, 110.f);
         this->addButton(menu, "Historial", menu_selector(HardestPopup::onHistory), 52.f, 75.f);
         this->addButton(menu, "Ajustes", menu_selector(HardestPopup::onOptions), 52.f, 40.f);
-        m_play = this->addButton(menu, "Ir al nivel", menu_selector(HardestPopup::onGo), 195.f, 24.f);
-        m_other = this->addButton(menu, "Otro reto", menu_selector(HardestPopup::onOther), 320.f, 24.f);
+        m_change = this->addButton(menu, "Cambiar", menu_selector(HardestPopup::onSlot), 135.f, 24.f);
+        m_play = this->addButton(menu, "Ir al nivel", menu_selector(HardestPopup::onGo), 235.f, 24.f);
+        m_other = this->addButton(menu, "Otro reto", menu_selector(HardestPopup::onOther), 345.f, 24.f);
 
         this->showGoal();
         return true;
@@ -238,9 +263,10 @@ protected:
         if (level) syncBest(level);
         m_play->setVisible(level != nullptr);
         m_other->setVisible(true);
+        m_change->setVisible(true);
 
         box(m_content, 100.f, 176.f, 308.f, 58.f, CARD);
-        text(m_content, "NIVEL ELEGIDO", 110.f, 222.f, 0.25f, GRAY);
+        text(m_content, fmt::format("META {} DE 3", slot() + 1), 110.f, 222.f, 0.25f, GRAY);
         text(m_content, level ? std::string(level->m_levelName) : "Sin meta", 110.f, 203.f, 0.65f, WHITE, 190.f);
         text(m_content, level ? difficulty(score(level)) : "Toca Otro reto", 110.f, 185.f, 0.3f, RED);
 
@@ -248,6 +274,11 @@ protected:
         box(m_content, 100.f, 44.f, 308.f, 126.f, CARD);
         text(m_content, "MEJOR PROGRESO", 110.f, 158.f, 0.25f, GRAY);
         text(m_content, fmt::format("{}%", best), 110.f, 137.f, 0.7f, CYAN);
+        if (level) {
+            int target = dayTarget(level);
+            text(m_content, best >= target ? std::string("Objetivo de hoy cumplido") : fmt::format("Hoy: llega al {}%", target),
+                210.f, 137.f, 0.3f, GREEN, 188.f);
+        }
         box(m_content, 110.f, 108.f, 288.f, 10.f, {40, 52, 78});
         if (best > 0) box(m_content, 110.f, 108.f, std::max(10.f, 2.88f * best), 10.f, CYAN);
 
@@ -263,6 +294,11 @@ protected:
             312.f, 67.f, 0.3f, CYAN, 80.f);
     }
 
+    void onSlot(CCObject*) {
+        Mod::get()->setSavedValue<int>("slot", (slot() + 1) % 3);
+        this->showGoal();
+    }
+
     void onPlayTab(CCObject*) {
         this->showGoal();
     }
@@ -271,6 +307,7 @@ protected:
         m_content->removeAllChildren();
         m_play->setVisible(false);
         m_other->setVisible(false);
+        m_change->setVisible(false);
         box(m_content, 100.f, 44.f, 308.f, 190.f, CARD);
     }
 
@@ -329,6 +366,7 @@ protected:
         m_content->removeAllChildren();
         m_play->setVisible(false);
         m_other->setVisible(false);
+        m_change->setVisible(false);
 
         int done = 0;
         if (auto levels = savedLevels()) {
@@ -489,6 +527,8 @@ class $modify(HardestPlay, PlayLayer) {
         CCLabelBMFont* label = nullptr;
         bool ready = false;
         bool died = false;
+        bool targetDone = false;
+        int best = 0;
         float time = 0.f;
     };
 
@@ -510,10 +550,23 @@ class $modify(HardestPlay, PlayLayer) {
         if (!m_fields->ready || m_fields->died || object == m_anticheatSpike) return;
         if (!player || !player->m_isDead || !this->isGoal() || m_isPracticeMode || m_isTestMode) return;
         m_fields->died = true;
+        this->celebrate(percent);
         auto zones = numbers("zones");
         zones.resize(10, 0);
         zones[std::clamp(percent / 10, 0, 9)]++;
-        Mod::get()->setSavedValue<Numbers>("zones", zones);
+        Mod::get()->setSavedValue<Numbers>(key("zones"), zones);
+    }
+
+    void celebrate(int percent) {
+        if (percent > m_fields->best) {
+            m_fields->best = percent;
+            FMODAudioEngine::sharedEngine()->playEffect("highscoreGet02.ogg");
+            Notification::create(fmt::format("NUEVO RECORD {}%", percent), NotificationIcon::Success, 2.f)->show();
+        }
+        if (!m_fields->targetDone && percent >= saved("target")) {
+            m_fields->targetDone = true;
+            Notification::create("Objetivo de hoy cumplido", NotificationIcon::Success, 2.f)->show();
+        }
     }
 
     void onQuit() {
@@ -526,21 +579,33 @@ class $modify(HardestPlay, PlayLayer) {
 
     bool isGoal() {
         return m_level && m_level->m_levelID.value() != 0
-            && m_level->m_levelID.value() == Mod::get()->getSavedValue<int>("goal-id", 0);
+            && m_level->m_levelID.value() == Mod::get()->getSavedValue<int>(key("goal-id"), 0);
     }
 
     void updateLabel() {
         if (!m_fields->label) return;
         auto text = fmt::format(
-            "META  Mejor {}%  Intento {}",
-            m_level->m_normalPercent.value(), Mod::get()->getSavedValue<int>("tries", 0)
+            "META  Mejor {}%  Intento {}  Hoy {}%",
+            m_level->m_normalPercent.value(), Mod::get()->getSavedValue<int>(key("tries"), 0), saved("target")
         );
         m_fields->label->setString(text.c_str());
     }
 
     bool init(GJGameLevel* level, bool dontCreateObjects) {
         if (!PlayLayer::init(level, dontCreateObjects)) return false;
-        if (!this->isGoal()) return true;
+        // Si el nivel es una de las 3 metas, se activa esa
+        int previous = slot();
+        bool found = false;
+        for (int i = 0; i < 3 && !found; i++) {
+            Mod::get()->setSavedValue<int>("slot", i);
+            found = this->isGoal();
+        }
+        if (!found) {
+            Mod::get()->setSavedValue<int>("slot", previous);
+            return true;
+        }
+        m_fields->best = m_level->m_normalPercent.value();
+        m_fields->targetDone = m_fields->best >= dayTarget(m_level);
         markDay();
         store("tries", saved("tries") + 1);
         m_fields->ready = true;
@@ -564,7 +629,7 @@ class $modify(HardestPlay, PlayLayer) {
         this->flushTime();
         if (!m_fields->ready || !this->isGoal() || m_isPracticeMode) return;
         syncBest(m_level);
-        Mod::get()->setSavedValue<int>("tries", Mod::get()->getSavedValue<int>("tries", 0) + 1);
+        Mod::get()->setSavedValue<int>(key("tries"), Mod::get()->getSavedValue<int>(key("tries"), 0) + 1);
         this->updateLabel();
     }
 
@@ -575,7 +640,7 @@ class $modify(HardestPlay, PlayLayer) {
             syncBest(m_level);
             this->flushTime();
             addHistory(m_level);
-            Mod::get()->setSavedValue<int>("goal-id", 0);
+            Mod::get()->setSavedValue<int>(key("goal-id"), 0);
             Notification::create("NUEVO RETO SUPERADO", NotificationIcon::Success, 4.f)->show();
         }
     }

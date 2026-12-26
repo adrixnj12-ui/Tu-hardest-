@@ -59,7 +59,7 @@ static int slot() {
 static std::string key(std::string const& name) {
     static std::vector<std::string> const perGoal = {
         "goal-id", "tries", "recent-a", "recent-b", "recent-c",
-        "seconds", "chart", "zones", "target", "target-day"
+        "seconds", "zones", "target", "target-day"
     };
     if (slot() == 0 || std::find(perGoal.begin(), perGoal.end(), name) == perGoal.end()) return name;
     return fmt::format("m{}-{}", slot(), name);
@@ -85,19 +85,6 @@ static Numbers numbers(char const* name) {
     return Mod::get()->getSavedValue<Numbers>(key(name), Numbers{});
 }
 
-// Grafica: pares (dia, record) de los ultimos 14 dias jugados
-static void chartPoint(int best) {
-    auto chart = numbers("chart");
-    int day = static_cast<int>(std::time(nullptr) / 86400);
-    if (chart.size() >= 2 && chart[chart.size() - 2] == day) chart.back() = best;
-    else {
-        chart.push_back(day);
-        chart.push_back(best);
-    }
-    while (chart.size() > 28) chart.erase(chart.begin(), chart.begin() + 2);
-    Mod::get()->setSavedValue<Numbers>(key("chart"), chart);
-}
-
 static std::string duration(int seconds) {
     return fmt::format("{}h {}m {}s", seconds / 3600, seconds / 60 % 60, seconds % 60);
 }
@@ -118,7 +105,6 @@ static void addHistory(GJGameLevel* level) {
 // Guarda los tres ultimos records de la meta
 static void syncBest(GJGameLevel* level) {
     int best = level->m_normalPercent.value();
-    if (saved("goal-id") == level->m_levelID.value()) chartPoint(best);
     if (best <= saved("recent-c")) return;
     store("recent-a", saved("recent-b"));
     store("recent-b", saved("recent-c"));
@@ -155,7 +141,6 @@ static void setGoal(GJGameLevel* level) {
     store("recent-a", 0);
     store("recent-b", 0);
     store("seconds", 0);
-    Mod::get()->setSavedValue<Numbers>(key("chart"), Numbers{});
     Mod::get()->setSavedValue<Numbers>(key("zones"), Numbers(10, 0));
     store("recent-c", level->m_normalPercent.value());
 }
@@ -216,11 +201,40 @@ static void text(CCNode* parent, std::string const& value, float x, float y, flo
     parent->addChild(label);
 }
 
-// Todos los botones del mod comparten tamano y estilo
-static ButtonSprite* makeButton(char const* title) {
-    auto sprite = ButtonSprite::create(title, 120, true, "bigFont.fnt", "GJ_button_04.png", 30.f, 0.6f);
-    sprite->setScale(0.65f);
-    return sprite;
+// Todos los botones usan las mismas tarjetas oscuras del panel
+static CCNode* makeButton(char const* title, float width = 78.f, float height = 30.f) {
+    auto node = CCNode::create();
+    node->setContentSize({width, height});
+    node->setAnchorPoint({0.5f, 0.5f});
+
+    auto part = [&](float inset, ccColor3B color) {
+        auto sprite = CCScale9Sprite::create("square02b_001.png");
+        sprite->setContentSize({(width - inset * 2.f) * 2.f, (height - inset * 2.f) * 2.f});
+        sprite->setScale(0.5f);
+        sprite->setColor(color);
+        sprite->setPosition({width / 2.f, height / 2.f});
+        node->addChild(sprite);
+        return sprite;
+    };
+    part(0.f, {55, 78, 125});
+    part(1.f, {18, 28, 50})->setTag(1);
+
+    auto label = CCLabelBMFont::create(title, "bigFont.fnt");
+    label->setPosition({width / 2.f, height / 2.f + 1.f});
+    label->limitLabelWidth(width - 10.f, 0.4f, 0.1f);
+    label->setTag(2);
+    node->addChild(label, 1);
+    return node;
+}
+
+// Marca en cian la pestana abierta
+static void setActive(CCNode* button, bool active) {
+    if (auto back = static_cast<CCScale9Sprite*>(button->getChildByTag(1))) {
+        back->setColor(active ? ccColor3B{35, 220, 255} : ccColor3B{18, 28, 50});
+    }
+    if (auto label = static_cast<CCLabelBMFont*>(button->getChildByTag(2))) {
+        label->setColor(active ? ccColor3B{8, 14, 28} : ccColor3B{255, 255, 255});
+    }
 }
 
 // La cara de dificultad original del juego
@@ -249,12 +263,13 @@ static CCNode* difficultyFace(GJGameLevel* level) {
 class HardestPopup : public Popup {
 protected:
     CCNode* m_content = nullptr;
+    std::vector<CCNode*> m_tabs;
     CCMenuItemSpriteExtra* m_play = nullptr;
     CCMenuItemSpriteExtra* m_other = nullptr;
     CCMenuItemSpriteExtra* m_change = nullptr;
 
-    CCMenuItemSpriteExtra* addButton(CCMenu* menu, char const* title, SEL_MenuHandler handler, float x, float y) {
-        auto button = CCMenuItemSpriteExtra::create(makeButton(title), this, handler);
+    CCMenuItemSpriteExtra* addButton(CCMenu* menu, char const* title, SEL_MenuHandler handler, float x, float y, float width = 78.f) {
+        auto button = CCMenuItemSpriteExtra::create(makeButton(title, width), this, handler);
         button->setPosition({x, y});
         menu->addChild(button);
         return button;
@@ -271,21 +286,29 @@ protected:
         menu->setPosition({0.f, 0.f});
         m_mainLayer->addChild(menu, 5);
 
-        this->addButton(menu, "Jugar", menu_selector(HardestPopup::onPlayTab), 52.f, 215.f);
-        this->addButton(menu, "Stats", menu_selector(HardestPopup::onStats), 52.f, 180.f);
-        this->addButton(menu, "Grafica", menu_selector(HardestPopup::onChart), 52.f, 145.f);
-        this->addButton(menu, "Zonas", menu_selector(HardestPopup::onZones), 52.f, 110.f);
-        this->addButton(menu, "Historial", menu_selector(HardestPopup::onHistory), 52.f, 75.f);
-        this->addButton(menu, "Ajustes", menu_selector(HardestPopup::onOptions), 52.f, 40.f);
-        m_change = this->addButton(menu, "Cambiar", menu_selector(HardestPopup::onSlot), 135.f, 24.f);
-        m_play = this->addButton(menu, "Ir al nivel", menu_selector(HardestPopup::onGo), 235.f, 24.f);
-        m_other = this->addButton(menu, "Otro reto", menu_selector(HardestPopup::onOther), 345.f, 24.f);
+        auto tab = [&](char const* title, SEL_MenuHandler handler, float y) {
+            auto button = this->addButton(menu, title, handler, 52.f, y);
+            m_tabs.push_back(static_cast<CCNode*>(button->getNormalImage()));
+        };
+        tab("Jugar", menu_selector(HardestPopup::onPlayTab), 215.f);
+        tab("Stats", menu_selector(HardestPopup::onStats), 177.f);
+        tab("Zonas", menu_selector(HardestPopup::onZones), 139.f);
+        tab("Historial", menu_selector(HardestPopup::onHistory), 101.f);
+        this->addButton(menu, "Ajustes", menu_selector(HardestPopup::onOptions), 52.f, 63.f);
+        m_change = this->addButton(menu, "Cambiar", menu_selector(HardestPopup::onSlot), 149.f, 24.f, 96.f);
+        m_play = this->addButton(menu, "Ir al nivel", menu_selector(HardestPopup::onGo), 254.f, 24.f, 96.f);
+        m_other = this->addButton(menu, "Otro reto", menu_selector(HardestPopup::onOther), 359.f, 24.f, 96.f);
 
         this->showGoal();
         return true;
     }
 
+    void select(size_t index) {
+        for (size_t i = 0; i < m_tabs.size(); i++) setActive(m_tabs[i], i == index);
+    }
+
     void showGoal() {
+        this->select(0);
         m_content->removeAllChildren();
         auto level = goal();
         if (level) syncBest(level);
@@ -356,19 +379,9 @@ protected:
         }
     }
 
-    void onChart(CCObject*) {
-        this->beginTab();
-        text(m_content, "RECORD POR DIA (%)", 110.f, 220.f, 0.3f, GRAY);
-        auto chart = numbers("chart");
-        Numbers values;
-        for (size_t i = 1; i < chart.size(); i += 2) values.push_back(chart[i]);
-        if (values.empty()) text(m_content, "Juega tu meta para ver datos", 110.f, 130.f, 0.35f, WHITE);
-        else this->bars(values, 100, -1);
-        text(m_content, "Izquierda: antes. Derecha: ahora.", 110.f, 60.f, 0.22f, GRAY);
-    }
-
     void onZones(CCObject*) {
         this->beginTab();
+        this->select(2);
         text(m_content, "MUERTES POR ZONA", 110.f, 220.f, 0.3f, GRAY);
         auto zones = numbers("zones");
         zones.resize(10, 0);
@@ -387,6 +400,7 @@ protected:
 
     void onHistory(CCObject*) {
         this->beginTab();
+        this->select(3);
         text(m_content, "HARDESTS SUPERADOS", 110.f, 220.f, 0.3f, GRAY);
         auto history = Mod::get()->getSavedValue<Lines>("history", Lines{});
         if (history.empty()) text(m_content, "Todavia ninguno", 110.f, 130.f, 0.35f, WHITE);
@@ -397,6 +411,7 @@ protected:
     }
 
     void onStats(CCObject*) {
+        this->select(1);
         m_content->removeAllChildren();
         m_play->setVisible(false);
         m_other->setVisible(false);
@@ -594,7 +609,7 @@ class $modify(HardestInfo, LevelInfoLayer) {
         auto win = CCDirector::get()->getWinSize();
         auto menu = CCMenu::create();
         menu->setPosition({0.f, 0.f});
-        auto button = CCMenuItemSpriteExtra::create(makeButton("Meta"), this, menu_selector(HardestInfo::onGoal));
+        auto button = CCMenuItemSpriteExtra::create(makeButton("Meta", 70.f), this, menu_selector(HardestInfo::onGoal));
         button->setPosition({win.width - 48.f, win.height / 2 + 70.f});
         menu->addChild(button);
         this->addChild(menu, 10);
